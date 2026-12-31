@@ -2,7 +2,6 @@ import type { Metadata } from "next"
 import { Plus_Jakarta_Sans } from "next/font/google"
 import "cal-sans"
 import "./globals.css"
-import { CasShell } from "@/components/cas-shell"
 import { ThemeProvider, themeInitScript, cn } from "@netgoat/ui"
 
 const plusJakarta = Plus_Jakarta_Sans({
@@ -29,9 +28,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
       </head>
       <body className={`${plusJakarta.className} min-h-svh antialiased`}>
-        <ThemeProvider defaultTheme="dark">
-          <CasShell>{children}</CasShell>
-        </ThemeProvider>
+        <ThemeProvider defaultTheme="dark">{children}</ThemeProvider>
       </body>
     </html>
   )

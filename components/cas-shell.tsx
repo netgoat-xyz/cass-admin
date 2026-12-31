@@ -14,6 +14,7 @@ import {
   Boxes,
   FileJson,
   LayoutDashboard,
+  LogOut,
   Menu,
   Rocket,
   ScrollText,
@@ -29,6 +30,7 @@ import {
   easings,
 } from "@netgoat/ui"
 import { casApi } from "@/lib/cas-api"
+import { ensureCsrfToken } from "@/lib/csrf-client"
 
 const NAV = [
   { href: "/", label: "Overview", icon: LayoutDashboard },
@@ -49,6 +51,29 @@ export function CasShell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [connected, setConnected] = useState<boolean | null>(null)
   const [version, setVersion] = useState<string | null>(null)
+  const [signingOut, setSigningOut] = useState(false)
+
+  const signOut = async () => {
+    if (signingOut) return
+    setSigningOut(true)
+    try {
+      const csrfToken = await ensureCsrfToken()
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      }
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers,
+      })
+    } catch {
+      // Still navigate away; the server clears cookies on the next attempt.
+    } finally {
+      window.location.replace("/login")
+    }
+  }
 
   useEffect(() => {
     setMobileOpen(false)
@@ -136,6 +161,17 @@ export function CasShell({ children }: { children: React.ReactNode }) {
               ) : null}
             </div>
             <ThemeToggle />
+            <Button
+              type="button"
+              variant="outline"
+              size="icon-sm"
+              aria-label="Sign out"
+              title="Sign out"
+              disabled={signingOut}
+              onClick={() => void signOut()}
+            >
+              <LogOut className="size-4" />
+            </Button>
           </div>
         </div>
 
