@@ -1,3 +1,4 @@
+import { ensureCsrfToken } from "./csrf-client"
 import { CasApiError } from "./types"
 import type {
   CasAuditEntry,
@@ -12,22 +13,37 @@ import type {
   CasOverview,
 } from "./types"
 
+const MAX_ERROR_TEXT = 500
+
 async function casFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase()
+  const headers = new Headers(init?.headers)
+  headers.set("Content-Type", "application/json")
+  headers.set("Accept", "application/json")
+  if (method !== "GET" && method !== "HEAD") {
+    const csrfToken = await ensureCsrfToken()
+    if (csrfToken) headers.set("X-CSRF-Token", csrfToken)
+  }
+
   const response = await fetch(`/api/cas${path}`, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
+    method,
+    headers,
     cache: "no-store",
+    credentials: "same-origin",
   })
 
-  const text = await response.text()
+  const responseText = await response.text()
+  let text = responseText
+  if (responseText.length > 2 * 1024 * 1024) {
+    throw new CasApiError("CAS API response too large", 502)
+  }
   let body: unknown = null
   if (text) {
     try {
       body = JSON.parse(text)
     } catch {
+      text = text.slice(0, MAX_ERROR_TEXT)
       body = { error: text }
     }
   }

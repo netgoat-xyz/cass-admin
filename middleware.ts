@@ -1,77 +1,157 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
+import {
+  CAS_CSRF_COOKIE,
+  CAS_SESSION_COOKIE,
+  csrfCookie,
+  generateCsrfToken,
+  isMutationMethod,
+  isValidCsrfToken,
+  readAdminCredentials,
+  verifyMutationRequest,
+  verifySessionToken,
+} from "@/lib/auth-core"
+
+const STATIC_PREFIX = "/_next/static/"
+const PUBLIC_PATHS = new Map<string, string>([
+  ["/login", "page"],
+  ["/api/auth/login", "POST"],
+  ["/api/auth/logout", "POST"],
+  ["/api/auth/session", "GET"],
+  ["/api/auth/csrf", "GET"],
+])
+
+function noStore(response: NextResponse): NextResponse {
+  response.headers.set("Cache-Control", "no-store")
+  return response
+}
+
+function jsonError(
+  status: number,
+  message: string,
+  extraHeaders?: Record<string, string>,
+): NextResponse {
+  const response = NextResponse.json(
+    { error: message },
+    { status, headers: extraHeaders },
+  )
+  return noStore(response)
+}
 
 /**
- * The control panel proxies every request to the CAS API with the server-side
- * CAS_API_KEY attached, so reaching this app at all is equivalent to holding
- * cluster admin. Nothing here may be served without operator credentials.
- *
- * Basic auth is used deliberately: this is an internal operations panel with no
- * user database, and the browser supplies the credential prompt.
+ * Canonicalize and reject suspicious path shapes before any allowlist match.
+ * Encoded slashes, traversal segments, backslashes, and control bytes must
+ * never be interpreted differently by middleware and route handlers.
  */
-const REALM = 'Basic realm="NetGoat CAS Admin", charset="UTF-8"'
-
-function unauthorized(): NextResponse {
-  return new NextResponse("Authentication required.", {
-    status: 401,
-    headers: { "WWW-Authenticate": REALM },
-  })
-}
-
-// Compares without leaking length or position through timing. node:crypto is
-// unavailable in the middleware runtime, so this is done by hand.
-function secureCompare(a: string, b: string): boolean {
-  const encoder = new TextEncoder()
-  const left = encoder.encode(a)
-  const right = encoder.encode(b)
-  if (left.length !== right.length) return false
-  let mismatch = 0
-  for (let i = 0; i < left.length; i += 1) {
-    mismatch |= left[i] ^ right[i]
-  }
-  return mismatch === 0
-}
-
-function decodeBasicCredentials(header: string): { user: string; pass: string } | null {
-  const [scheme, encoded] = header.split(" ")
-  if (!scheme || scheme.toLowerCase() !== "basic" || !encoded) return null
+function safePathname(rawPathname: string): string | null {
+  if (!rawPathname.startsWith("/") || rawPathname.startsWith("//")) return null
+  if (rawPathname.length > 2048) return null
+  if (rawPathname.includes("\\") || rawPathname.includes("%")) return null
+  if (/[\u0000-\u001f\u007f]/.test(rawPathname)) return null
   let decoded: string
   try {
-    decoded = atob(encoded)
+    decoded = decodeURIComponent(rawPathname)
   } catch {
     return null
   }
-  const separator = decoded.indexOf(":")
-  if (separator < 0) return null
-  return { user: decoded.slice(0, separator), pass: decoded.slice(separator + 1) }
+  if (decoded !== rawPathname) return null
+  if (decoded.includes("//") || decoded.includes("\\")) return null
+  const segments = decoded.split("/")
+  if (segments.some((segment) => segment === "." || segment === "..")) {
+    return null
+  }
+  return decoded
 }
 
-export function middleware(request: NextRequest) {
-  const expectedUser = (process.env.CAS_ADMIN_USERNAME || "admin").trim()
-  const expectedPass = process.env.CAS_ADMIN_PASSWORD?.trim()
+function applyNoStore(response: NextResponse): NextResponse {
+  response.headers.set("Cache-Control", "no-store")
+  return response
+}
 
-  // Fail closed: an unset password must lock the panel, not disable the check.
-  if (!expectedPass) {
-    return new NextResponse(
-      "CAS_ADMIN_PASSWORD is not configured. Set it to enable the control panel.",
-      { status: 503 },
-    )
+export async function middleware(request: NextRequest) {
+  const rawPathname = request.nextUrl.pathname
+  const pathname = safePathname(rawPathname)
+  if (!pathname) {
+    return jsonError(400, "Invalid request path")
   }
 
-  const header = request.headers.get("authorization")
-  if (!header) return unauthorized()
+  // Next's hashed build assets are immutable and contain no application data.
+  if (pathname.startsWith(STATIC_PREFIX)) {
+    return NextResponse.next()
+  }
 
-  const credentials = decodeBasicCredentials(header)
-  if (!credentials) return unauthorized()
+  const method = request.method.toUpperCase()
+  const mutation = isMutationMethod(method)
 
-  const userOk = secureCompare(credentials.user, expectedUser)
-  const passOk = secureCompare(credentials.pass, expectedPass)
-  if (!userOk || !passOk) return unauthorized()
+  // CSRF applies to every mutating request, including login and logout.
+  if (mutation) {
+    const valid = await verifyMutationRequest(request)
+    if (!valid) return jsonError(403, "Invalid request")
+  }
 
-  return NextResponse.next()
+  const publicKind = PUBLIC_PATHS.get(pathname)
+  const isPublic =
+    pathname === "/favicon.ico" ||
+    publicKind === "page" ||
+    (typeof publicKind === "string" && publicKind === method)
+
+  if (isPublic) {
+    const response = NextResponse.next()
+    if (
+      !mutation &&
+      pathname !== "/api/auth/csrf" &&
+      !isValidCsrfToken(request.cookies.get(CAS_CSRF_COOKIE)?.value)
+    ) {
+      const cookie = csrfCookie(generateCsrfToken())
+      response.cookies.set(cookie.name, cookie.value, cookie.options)
+    }
+    return applyNoStore(response)
+  }
+
+  const credentials = readAdminCredentials()
+  if (!credentials) {
+    if (pathname.startsWith("/api/")) {
+      return jsonError(503, "Admin authentication is not configured.")
+    }
+    const response = new NextResponse(
+      "Admin authentication is not configured.",
+      { status: 503 },
+    )
+    return applyNoStore(response)
+  }
+
+  const sessionToken = request.cookies.get(CAS_SESSION_COOKIE)?.value
+  const session = await verifySessionToken(
+    sessionToken,
+    credentials.username,
+    credentials.password,
+  )
+  if (!session) {
+    if (pathname.startsWith("/api/")) {
+      return jsonError(401, "Authentication required")
+    }
+    if (mutation) return jsonError(401, "Authentication required")
+    const loginUrl = request.nextUrl.clone()
+    loginUrl.pathname = "/login"
+    loginUrl.search = ""
+    const response = NextResponse.redirect(loginUrl, { status: 307 })
+    return applyNoStore(response)
+  }
+
+  const response = NextResponse.next()
+  if (
+    !mutation &&
+    pathname !== "/api/auth/csrf" &&
+    !isValidCsrfToken(request.cookies.get(CAS_CSRF_COOKIE)?.value)
+  ) {
+    const cookie = csrfCookie(generateCsrfToken())
+    response.cookies.set(cookie.name, cookie.value, cookie.options)
+  }
+  return applyNoStore(response)
 }
 
 export const config = {
-  // Everything except Next's build assets: pages and the CAS proxy alike.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  // Cover every route; the handler's allowlist (not the matcher) decides what
+  // may bypass authentication, closing matcher/static-path bypass gaps.
+  matcher: ["/:path*"],
 }
