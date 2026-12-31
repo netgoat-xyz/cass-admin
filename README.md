@@ -55,7 +55,8 @@ holding the CAS API key.
 - **Hardened Next.js configuration.** Strict CSP, HSTS, `nosniff`, framing
   denied, `no-store` responses, and request path validation.
 - **Standalone container image.** Multi-stage build from the repository root
-  with shared design-system packages, running on distroless Node 26 non-root.
+  with the vendored design-system workspace, running on distroless Node 26
+  non-root.
 
 ## Architecture
 
@@ -170,7 +171,7 @@ Responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
 ### Requirements
 
 - Bun 1.4.5 or newer for local scripts (Node.js 26 for the production image)
-- A running `cas-api` (see [`services/cas-api`](../../services/cas-api/README.md))
+- A running [`cass`](https://github.com/netgoat-xyz/cass) CAS API
 
 ### Environment
 
@@ -186,9 +187,7 @@ Copy `.env.example` to `.env` (or `.env.local`) and fill it in:
 There are no default credentials. If either admin variable is blank, pages and
 API routes fail closed with `503 Admin authentication is not configured.`
 (page requests redirect to `/login?error=unconfigured` or refuse in
-`requirePageSession`). In Compose, `CAS_ADMIN_USERNAME` defaults to `admin`
-while `CAS_ADMIN_PASSWORD` is required; `scripts/generate-secrets.sh` can fill
-it with a random value.
+`requirePageSession`).
 
 Set `CAS_PUBLIC_URL` on the Go API so generated join commands show the correct
 host.
@@ -196,18 +195,14 @@ host.
 ### Run locally
 
 ```bash
-# terminal 1 — CAS API
-cd services/cas-api
+# terminal 1 — from a cass checkout
 CAS_API_KEY=local-development-key-1234 go run .
 
-# terminal 2 — CAS admin
-cd apps/cas-admin
+# terminal 2 — from this repository
 cp .env.example .env
+bun install
 bun run dev          # http://localhost:3200
 ```
-
-From the repository root you can also run `npm install` once and use
-`npm run dev:cas` / `npm run build:cas`.
 
 ### Join an instance
 
@@ -227,22 +222,18 @@ From the repository root you can also run `npm install` once and use
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun test lib` | Unit tests for auth and session helpers |
 
-From the repository root, `./scripts/check.sh cas-admin` runs the typecheck and
-test suite.
-
 ### Docker
 
-The build context is the repository root so the image can include
-`apps/cas-admin` and `packages/design-system`:
+The build context is this repository root so the image can include the app and
+its vendored `packages/design-system` workspace:
 
 ```bash
-docker build -f apps/cas-admin/Dockerfile -t netgoat-cas-admin .
+docker build -t netgoat-cas-admin .
 docker run --rm -p 3200:3200 --env-file .env netgoat-cas-admin
 ```
 
-The image runs `apps/cas-admin/server.js` on distroless Node 26 non-root, port
-`3200`, with a `/login` healthcheck. In Compose it runs read-only with a 32 MiB
-`/tmp` tmpfs and a 256 MiB memory limit.
+The image runs `server.js` on distroless Node 26 non-root, port `3200`, with a
+`/login` healthcheck.
 
 ### Failure modes
 
@@ -258,8 +249,7 @@ The image runs `apps/cas-admin/server.js` on distroless Node 26 non-root, port
 
 ## Documentation
 
-- [CAS admin service guide](../docs/content/docs/services/cas-admin.mdx)
-- [CAS API service guide](../docs/content/docs/services/cas-api.mdx)
+- [CAS API repository](https://github.com/netgoat-xyz/cass)
 - [Environment template](.env.example) and [Dockerfile](Dockerfile)
 
 ## Roadmap
